@@ -1,0 +1,152 @@
+import json
+import sys
+import numpy as np
+from sentence_transformers import SentenceTransformer
+
+MOVELIST_PATH = 'movelist.json'
+CHUNKS_PATH = 'chunks.json'
+EMBEDDINGS_PATH = 'embeddings.npy'
+METADATA_PATH = 'metadata.json'
+MODEL_NAME = 'all-MiniLM-L6-v2'
+
+try:
+    with open(MOVELIST_PATH, 'r') as file:
+        parsed = json.load(file)
+except FileNotFoundError:
+    sys.exit(f"Error: could not find '{MOVELIST_PATH}'. Make sure it's in the same directory.")
+except json.JSONDecodeError as e:
+    sys.exit(f"Error: '{MOVELIST_PATH}' is not valid JSON ({e}).")
+    
+characters = {item['character'] for item in parsed}
+
+def find_moves(character, move=None):
+    """
+    Returns matching entries for a character.
+    If `move` is given, filters further to moves whose id contains that substring.
+    """
+    move_list = [
+        {'id': item['id'], 'name': item['name'], 'data': item['data']}
+        for item in parsed
+        if item['character'] == character
+        ]
+
+    if move:
+        move_list = [m for m in move_list if move.lower() in m['id'].lower()]
+    return move_list
+
+def summarize_move(move, character):
+    """
+    Converts a move's raw data dict into a natural-language chunk for embedding.
+    """
+    try:
+        data = move['data']
+        move_id = move['id']
+        name = move['name']
+        damage = data['damage']
+        startup = data['startup']
+        active = data['active']
+        recovery = data['recovery']
+        on_hit = data['on_hit']
+        on_block = data['on_block']
+    except KeyError as e:
+        print(f"Warning: skipping {move.get('id', '?')} for {character} — missing {e}")
+        return None
+
+    text = [f"{character.capitalize()}'s {name} deals {damage} damage"]
+    text.append(f'has {startup} frames of startup')
+    text.append(f'is active for {active} frames')
+    text.append(f'has {recovery} frames of recovery')
+    text.append(f"is {'+' if on_hit >= 0 else ''}{on_hit} on hit")
+    text.append(f"and is {'+' if on_block >= 0 else ''}{on_block} on block")
+    
+    if data.get('cancellable'):
+        text.append(f"also has {', '.join(data['cancellable'])}-cancel options")
+        
+    output = f"{', '.join(text)}."
+    return {
+        'move_id': move_id,
+        'character': character,
+        'text': output,
+        'raw': move
+    }
+
+def build_corpus():
+    """
+    Summarizes every move for every character into one flat list of chunks,
+    skipping any malformed entries. This is the full dataset that will get
+    embedded in the next step.
+    """
+    corpus = []
+    for character in characters:
+        for move in find_moves(character):
+            chunk = summarize_move(move, character)
+            if chunk is not None:
+                corpus.append(chunk)
+    return corpus
+
+def save_corpus(corpus, path=CHUNKS_PATH):
+    with open(path, 'w') as file:
+        json.dump(corpus, file, indent=2)
+    print(f"Saved {len(corpus)} chunks to '{path}'.")
+
+def load_corpus(path=CHUNKS_PATH):
+    try:
+        with open(path, 'r') as file:
+            return json.load(file)
+    except FileNotFoundError:
+        print(f"'{path}' not found — run 'build' first.")
+        return None
+
+def embed_corpus(corpus, model_name=MODEL_NAME):
+    """
+    Embeds every chunk's text using a local sentence-transformers model.
+    Returns a numpy array of shape (num_chunks, embedding_dim).
+    """
+    model = SentenceTransformer(model_name)
+    texts = [chunk['text'] for chunk in corpus]
+    embeddings = model.encode(texts, show_progress_bar=True)
+    return embeddings
+
+def save_embeddings(embeddings, corpus, embeddings_path=EMBEDDINGS_PATH, metadata_path=METADATA_PATH):
+    """
+    Saves the embedding vectors and their matching metadata separately.
+    The order of `embeddings` rows must match the order of `corpus` entries —
+    that's what lets us map a vector back to its move/character/text later.
+    """
+    np.save(embeddings_path, embeddings)
+    metadata = [
+        {'move_id': c['move_id'], 'character': c['character'], 'text': c['text']}
+        for c in corpus
+        ]
+    with open(metadata_path, 'w') as file:
+        json.dump(metadata, file, indent=2)
+    print(f"Saved {len(embeddings)} embeddings to '{embeddings_path}' and metadata to '{metadata_path}'.")
+
+if __name__ == '__main__':
+    while True:
+        to_find = input("Welcome to SF6 RAG tool. Enter a character, 'build' to generate chunks.json, 'embed' to generate embeddings, or 'q' to exit: ").lower()
+        if to_find == 'q':
+            break
+        if to_find == 'build':
+            corpus = build_corpus()
+            save_corpus(corpus)
+            continue
+        if to_find == 'embed':
+            corpus = load_corpus()
+            if corpus is None:
+                continue
+            embeddings = embed_corpus(corpus)
+            save_embeddings(embeddings, corpus)
+            continue
+        if to_find not in characters:
+            print('That is not a valid character from SF6. Try again.')
+            continue
+
+        move_query = input(f"Enter a move for {to_find} (or press Enter for full movelist): ").strip()
+        moves = find_moves(to_find, move_query if move_query else None)
+            
+        if not moves:
+            print("No matching moves found.")
+        else:
+            result = [s for s in (summarize_move(move, to_find) for move in moves) if s is not None]
+            print(result)
