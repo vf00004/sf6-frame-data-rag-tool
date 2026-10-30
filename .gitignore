@@ -1,0 +1,12 @@
+chunks.json
+embeddings.npy
+metadata.json
+ragaiprac.py
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+.vscode/
+.idea/
+.DS_Store
