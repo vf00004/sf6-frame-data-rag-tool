@@ -37,7 +37,7 @@ At the prompt:
 
 ## Data
 
-Frame data in `movelist.json` is [from where you got it / entered by hand from ___]. [Credit the source here.]
+Frame data in `movelist.json` is WIP. Only includes some information of two characters. 
 
 ## Tech
 
