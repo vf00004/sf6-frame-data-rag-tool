@@ -121,10 +121,39 @@ def save_embeddings(embeddings, corpus, embeddings_path=EMBEDDINGS_PATH, metadat
     with open(metadata_path, 'w') as file:
         json.dump(metadata, file, indent=2)
     print(f"Saved {len(embeddings)} embeddings to '{embeddings_path}' and metadata to '{metadata_path}'.")
+    
+def load_embeddings(embeddings_path=EMBEDDINGS_PATH, metadata_path=METADATA_PATH):
+    """
+    Loads the saved vectors and their aligned metadata from disk.
+    Returns (None, None) if either file is missing.
+    """
+    try:
+        embeddings = np.load(embeddings_path)
+        with open(metadata_path, 'r') as file:
+            metadata = json.load(file)
+    except FileNotFoundError:
+        print("Embeddings or metadata not found — run 'embed' first.")
+        return None, None
+    return embeddings, metadata
+
+def search(query, embeddings, metadata, model, top_k=5):
+    """
+    Embeds the query with the same model used for the corpus, scores it against
+    every stored vector using cosine similarity, and returns the top_k matches.
+    """
+    query_vec = model.encode([query])[0]
+
+    emb_norm = embeddings / np.linalg.norm(embeddings, axis=1, keepdims=True)
+    query_norm = query_vec / np.linalg.norm(query_vec)
+
+    scores = emb_norm @ query_norm
+
+    top_indices = np.argsort(scores)[::-1][:top_k]
+    return [{'score': float(scores[i]), **metadata[i]} for i in top_indices]
 
 if __name__ == '__main__':
     while True:
-        to_find = input("Welcome to SF6 RAG tool. Enter a character, 'build' to generate chunks.json, 'embed' to generate embeddings, or 'q' to exit: ").lower()
+        to_find = input("Welcome to SF6 RAG tool. Enter a character, 'build' to generate chunks.json, 'embed' to generate embeddings, search to ask a question, or 'q' to exit: ").lower()
         if to_find == 'q':
             break
         if to_find == 'build':
@@ -137,6 +166,18 @@ if __name__ == '__main__':
                 continue
             embeddings = embed_corpus(corpus)
             save_embeddings(embeddings, corpus)
+            continue
+        if to_find == 'search':
+            embeddings, metadata = load_embeddings()
+            if embeddings is None:
+                continue
+            model = SentenceTransformer(MODEL_NAME)
+            while True:
+                query = input("Ask a question (or 'back'): ").strip()
+                if query.lower() == 'back':
+                    break
+                for r in search(query, embeddings, metadata, model):
+                    print(f"{r['score']:.3f}  {r['text']}")
             continue
         if to_find not in characters:
             print('That is not a valid character from SF6. Try again.')
