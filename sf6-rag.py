@@ -1,5 +1,6 @@
 import json
 import sys
+from functools import lru_cache
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
@@ -16,8 +17,18 @@ except FileNotFoundError:
     sys.exit(f"Error: could not find '{MOVELIST_PATH}'. Make sure it's in the same directory.")
 except json.JSONDecodeError as e:
     sys.exit(f"Error: '{MOVELIST_PATH}' is not valid JSON ({e}).")
-    
+
 characters = {item['character'] for item in parsed}
+
+
+@lru_cache(maxsize=None)
+def get_model(model_name=MODEL_NAME):
+    """
+    Loads the embedding model on first call and returns the same instance
+    on every call after that.
+    """
+    return SentenceTransformer(model_name)
+
 
 def find_moves(character, move=None):
     """
@@ -58,10 +69,10 @@ def summarize_move(move, character):
     text.append(f'has {recovery} frames of recovery')
     text.append(f"is {'+' if on_hit >= 0 else ''}{on_hit} on hit")
     text.append(f"and is {'+' if on_block >= 0 else ''}{on_block} on block")
-    
+
     if data.get('cancellable'):
         text.append(f"also has {', '.join(data['cancellable'])}-cancel options")
-        
+
     output = f"{', '.join(text)}."
     return {
         'move_id': move_id,
@@ -102,7 +113,7 @@ def embed_corpus(corpus, model_name=MODEL_NAME):
     Embeds every chunk's text using a local sentence-transformers model.
     Returns a numpy array of shape (num_chunks, embedding_dim).
     """
-    model = SentenceTransformer(model_name)
+    model = get_model(model_name)
     texts = [chunk['text'] for chunk in corpus]
     embeddings = model.encode(texts, show_progress_bar=True)
     return embeddings
@@ -121,7 +132,7 @@ def save_embeddings(embeddings, corpus, embeddings_path=EMBEDDINGS_PATH, metadat
     with open(metadata_path, 'w') as file:
         json.dump(metadata, file, indent=2)
     print(f"Saved {len(embeddings)} embeddings to '{embeddings_path}' and metadata to '{metadata_path}'.")
-    
+
 def load_embeddings(embeddings_path=EMBEDDINGS_PATH, metadata_path=METADATA_PATH):
     """
     Loads the saved vectors and their aligned metadata from disk.
@@ -153,7 +164,7 @@ def search(query, embeddings, metadata, model, top_k=5):
 
 if __name__ == '__main__':
     while True:
-        to_find = input("Welcome to SF6 RAG tool. Enter a character, 'build' to generate chunks.json, 'embed' to generate embeddings, search to ask a question, or 'q' to exit: ").lower()
+        to_find = input("Welcome to SF6 RAG tool. Enter a character, 'build' to generate chunks.json, 'embed' to generate embeddings, 'search' to ask a question, or 'q' to exit: ").lower()
         if to_find == 'q':
             break
         if to_find == 'build':
@@ -171,7 +182,7 @@ if __name__ == '__main__':
             embeddings, metadata = load_embeddings()
             if embeddings is None:
                 continue
-            model = SentenceTransformer(MODEL_NAME)
+            model = get_model()
             while True:
                 query = input("Ask a question (or 'back'): ").strip()
                 if query.lower() == 'back':
@@ -185,7 +196,7 @@ if __name__ == '__main__':
 
         move_query = input(f"Enter a move for {to_find} (or press Enter for full movelist): ").strip()
         moves = find_moves(to_find, move_query if move_query else None)
-            
+
         if not moves:
             print("No matching moves found.")
         else:
