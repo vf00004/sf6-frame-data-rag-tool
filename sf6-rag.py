@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 from functools import lru_cache
 import numpy as np
@@ -147,20 +148,45 @@ def load_embeddings(embeddings_path=EMBEDDINGS_PATH, metadata_path=METADATA_PATH
         return None, None
     return embeddings, metadata
 
-def search(query, embeddings, metadata, model, top_k=5):
+def detect_characters(query, known_characters=None):
+    """
+    Returns the set of known character names mentioned in the query.
+    Uses word boundaries so 'ken' doesn't match inside 'token', and
+    possessives like "ryu's" still match.
+    """
+    known = known_characters if known_characters is not None else characters
+    q = query.lower()
+    return {c for c in known if re.search(rf"\b{re.escape(c.lower())}\b", q)}
+
+def search(query, embeddings, metadata, model, top_k=5, character_filter=None):
     """
     Embeds the query with the same model used for the corpus, scores it against
-    every stored vector using cosine similarity, and returns the top_k matches.
+    the stored vectors using cosine similarity, and returns the top_k matches.
+    If `character_filter` (a set of names) is given, only rows for those
+    characters are scored.
     """
+    if character_filter:
+        candidate_idx = np.array(
+            [i for i, m in enumerate(metadata) if m['character'] in character_filter]
+        )
+        if candidate_idx.size == 0:
+            return []
+    else:
+        candidate_idx = np.arange(len(metadata))
+
     query_vec = model.encode([query])[0]
 
-    emb_norm = embeddings / np.linalg.norm(embeddings, axis=1, keepdims=True)
+    candidates = embeddings[candidate_idx]
+    emb_norm = candidates / np.linalg.norm(candidates, axis=1, keepdims=True)
     query_norm = query_vec / np.linalg.norm(query_vec)
 
     scores = emb_norm @ query_norm
 
-    top_indices = np.argsort(scores)[::-1][:top_k]
-    return [{'score': float(scores[i]), **metadata[i]} for i in top_indices]
+    top_local = np.argsort(scores)[::-1][:top_k]
+    return [
+        {'score': float(scores[i]), **metadata[candidate_idx[i]]}
+        for i in top_local
+    ]
 
 if __name__ == '__main__':
     while True:
@@ -187,7 +213,10 @@ if __name__ == '__main__':
                 query = input("Ask a question (or 'back'): ").strip()
                 if query.lower() == 'back':
                     break
-                for r in search(query, embeddings, metadata, model):
+                found = detect_characters(query)
+                if found:
+                    print(f"(filtering to: {', '.join(sorted(found))})")
+                for r in search(query, embeddings, metadata, model, character_filter=found):
                     print(f"{r['score']:.3f}  {r['text']}")
             continue
         if to_find not in characters:
