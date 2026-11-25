@@ -1,15 +1,33 @@
 import json
 import re
+import os
 import sys
 from functools import lru_cache
 import numpy as np
 from sentence_transformers import SentenceTransformer
+from google import genai
+from dotenv import load_dotenv
+from google.genai import errors, types
+
+load_dotenv()
 
 MOVELIST_PATH = 'movelist.json'
 CHUNKS_PATH = 'chunks.json'
 EMBEDDINGS_PATH = 'embeddings.npy'
 METADATA_PATH = 'metadata.json'
 MODEL_NAME = 'all-MiniLM-L6-v2'
+
+LLM_MODEL = os.getenv('GEMINI_MODEL', 'gemini-4-hydrogen')
+
+SYSTEM_PROMPT = """You answer Street Fighter 6 frame data questions.
+ 
+Use ONLY the numbered frame data entries provided in the user's message.
+- Cite the entries you used like [1], [3].
+- If the entries don't contain the answer, say so plainly instead of guessing.
+- You only see a handful of moves, not the full movelist. For questions
+  about the fastest/best/most/least of something, say your answer is only
+  based on the moves shown and may not be complete.
+- Be concise."""
 
 try:
     with open(MOVELIST_PATH, 'r') as file:
@@ -30,6 +48,16 @@ def get_model(model_name=MODEL_NAME):
     """
     return SentenceTransformer(model_name)
 
+@lru_cache(maxsize=None)
+def get_client():
+    """
+    Creates the Gemini client on first use. Raises a readable error if the
+    API key is missing instead of failing deep inside the SDK.
+    """
+    api_key = os.getenv('GEMINI_API_KEY')
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is not set. Add it to a .env file (see .env.example).")
+    return genai.Client(api_key=api_key)
 
 def find_moves(character, move=None):
     """
@@ -187,10 +215,40 @@ def search(query, embeddings, metadata, model, top_k=5, character_filter=None):
         {'score': float(scores[i]), **metadata[candidate_idx[i]]}
         for i in top_local
     ]
+    
+def build_prompt(query, results):
+    """
+    Numbers the retrieved chunks so the model can cite them, then appends the question.
+    """
+    context = "\n".join(f"[{i}] {r['text']}" for i, r in enumerate(results, start=1))
+    return f"Frame data:\n{context}\n\nQuestion: {query}"
+
+def answer(query, embeddings, metadata, model, top_k=5):
+    """
+    Full RAG pipeline: detect character, retrieve top_k chunks, and have the
+    LLM answer from them. Returns (answer_text, retrieved_results).
+    """
+    found = detect_characters(query)
+    results = search(query, embeddings, metadata, model,
+                     top_k=top_k, character_filter=found)
+    if not results:
+        return "No matching moves found.", []
+ 
+    response = get_client().models.generate_content(
+        model=LLM_MODEL,
+        contents=build_prompt(query, results),
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT,
+            temperature=0.2,
+        ),
+    )
+    # response.text can be empty if the reply was blocked or cut off.
+    text = response.text or "The model returned no text (the response may have been blocked)."
+    return text, results
 
 if __name__ == '__main__':
     while True:
-        to_find = input("Welcome to SF6 RAG tool. Enter a character, 'build' to generate chunks.json, 'embed' to generate embeddings, 'search' to ask a question, or 'q' to exit: ").lower()
+        to_find = input("Welcome to SF6 RAG tool. Enter a character, 'build' to generate chunks.json, 'embed' to generate embeddings, 'search' for raw retrieval, 'ask' to get an LLM answer, or 'q' to exit: ").lower()
         if to_find == 'q':
             break
         if to_find == 'build':
@@ -218,6 +276,31 @@ if __name__ == '__main__':
                     print(f"(filtering to: {', '.join(sorted(found))})")
                 for r in search(query, embeddings, metadata, model, character_filter=found):
                     print(f"{r['score']:.3f}  {r['text']}")
+            continue
+        if to_find == 'ask':
+            embeddings, metadata = load_embeddings()
+            if embeddings is None:
+                continue
+            
+            try:
+                get_client()
+            except RuntimeError as e:
+                print(e)
+                continue
+ 
+            model = get_model()
+            while True:
+                query = input("Ask a question (or 'back'): ").strip()
+                if query.lower() == 'back':
+                    break
+                try:
+                    reply, sources = answer(query, embeddings, metadata, model)
+                except errors.APIError as e:
+                    print(f"LLM call failed: {e}")
+                    continue
+                print(f"\n{reply}\n")
+                for i, r in enumerate(sources, start=1):
+                    print(f"  [{i}] {r['score']:.3f}  {r['move_id']}")
             continue
         if to_find not in characters:
             print('That is not a valid character from SF6. Try again.')
