@@ -1,44 +1,43 @@
 # SF6 Frame Data RAG
 
-A retrieval-augmented generation (RAG) tool for Street Fighter 6 frame data. It turns each move's raw frame data into a natural-language chunk, embeds the chunks, and (eventually) retrieves relevant moves for plain-English questions.
+Ask plain-English questions about Street Fighter 6 frame data and get answers that cite the moves they came from.
 
-> **Status: work in progress.** The data pipeline is done; retrieval and answer generation are not implemented yet.
+**Status:** In progress. The full pipeline runs, but the dataset is partial (two characters).
 
-## What works so far
-
-- Look up moves by character and move id from `movelist.json`
-- Build natural-language chunks from each move's frame data (`build`)
-- Embed the chunks with `all-MiniLM-L6-v2` and save the vectors and metadata (`embed`)
-
-## Planned
-
-- Cosine-similarity retrieval over the embeddings
-- Answer generation from retrieved moves
+## How it works
+1. Turns each move's raw frame data into a natural-language chunk
+2. Embeds the chunks locally with `all-MiniLM-L6-v2`
+3. Retrieves the top 5 matches by cosine similarity, filtered by any character named in the question
+4. Sends those moves to Gemini, which is instructed to answer only from them
 
 ## Setup
-
-```bash
+```
 pip install -r requirements.txt
+```
+To use `ask`, add your key to a `.env` file:
+```
+GEMINI_API_KEY=your_key_here
 ```
 
 ## Usage
-
-```bash
+```
 python sf6_rag.py
 ```
+| Command | What it does |
+|---|---|
+| `build` | Generates `chunks.json` (run first) |
+| `embed` | Generates embeddings and metadata (run second) |
+| `search` | Shows raw retrieval results and scores |
+| `ask` | Answers a question with cited moves |
+| character name | Browses that character's moves |
 
-At the prompt:
+## Limitations
+- "Fastest" or "safest" questions only consider the retrieved moves, so answers may be incomplete
 
-1. Enter `build` to generate `chunks.json`
-2. Enter `embed` to generate `embeddings.npy` and `metadata.json`
-3. Enter a character name to browse their moves
-
-`chunks.json`, `embeddings.npy`, and `metadata.json` are generated files and aren't included in the repo, so run `build` and then `embed` first.
-
-## Data
-
-Frame data in `movelist.json` is WIP. Only includes some information of two characters. 
+## Planned
+- Complete the frame data
+- Add retrieval accuracy tests
+- Sort the raw data for comparison questions
 
 ## Tech
-
-Python, sentence-transformers, NumPy
+Python, sentence-transformers, NumPy, Gemini API
